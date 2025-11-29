@@ -1,0 +1,296 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// 用户表
+model User {
+  id          String   @id @default(uuid())
+  phone       String   @unique
+  password    String?
+  nickname    String?
+  avatar      String?
+  gender      Gender   @default(UNKNOWN)
+  birthday    DateTime?
+  status      UserStatus @default(ACTIVE)
+  role        UserRole   @default(USER)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  favorites   Favorite[]
+  footprints  Footprint[]
+  orders      Order[]
+  bookings    Booking[]
+  reviews     Review[]
+
+  @@map("users")
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  UNKNOWN
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  BANNED
+}
+
+enum UserRole {
+  USER
+  MERCHANT
+  ADMIN
+}
+
+// 商家分类表
+model Category {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  icon        String?
+  sort        Int      @default(0)
+  parentId    String?  @map("parent_id")
+  parent      Category? @relation("CategoryChildren", fields: [parentId], references: [id])
+  children    Category[] @relation("CategoryChildren")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  merchants   Merchant[]
+
+  @@map("categories")
+}
+
+// 商家表
+model Merchant {
+  id            String   @id @default(uuid())
+  name          String
+  categoryId    String   @map("category_id")
+  category      Category @relation(fields: [categoryId], references: [id])
+  description   String?
+  logo          String?
+  images        String[] @default([])
+  address       String
+  latitude      Float
+  longitude     Float
+  phone         String
+  openTime      String?  @map("open_time")
+  closeTime     String?  @map("close_time")
+  workDays      Int[]    @default([1, 2, 3, 4, 5, 6, 7]) @map("work_days")
+  rating        Float    @default(5.0)
+  reviewCount   Int      @default(0) @map("review_count")
+  priceRange    PriceRange @default(MEDIUM) @map("price_range")
+  tags          String[] @default([])
+  status        MerchantStatus @default(PENDING)
+  ownerId       String?  @map("owner_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  services      Service[]
+  favorites     Favorite[]
+  footprints    Footprint[]
+  orders        Order[]
+  bookings      Booking[]
+  reviews       Review[]
+
+  @@index([categoryId])
+  @@index([latitude, longitude])
+  @@map("merchants")
+}
+
+enum PriceRange {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum MerchantStatus {
+  PENDING
+  ACTIVE
+  INACTIVE
+  REJECTED
+}
+
+// 服务项目表
+model Service {
+  id          String   @id @default(uuid())
+  merchantId  String   @map("merchant_id")
+  merchant    Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  price       Float
+  originalPrice Float? @map("original_price")
+  duration    Int?     // 服务时长(分钟)
+  images      String[] @default([])
+  sort        Int      @default(0)
+  status      ServiceStatus @default(ACTIVE)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  orderItems  OrderItem[]
+
+  @@index([merchantId])
+  @@map("services")
+}
+
+enum ServiceStatus {
+  ACTIVE
+  INACTIVE
+}
+
+// 收藏表
+model Favorite {
+  id          String   @id @default(uuid())
+  userId      String   @map("user_id")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  merchantId  String   @map("merchant_id")
+  merchant    Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([userId, merchantId])
+  @@index([userId])
+  @@map("favorites")
+}
+
+// 浏览足迹表
+model Footprint {
+  id          String   @id @default(uuid())
+  userId      String   @map("user_id")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  merchantId  String   @map("merchant_id")
+  merchant    Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt])
+  @@map("footprints")
+}
+
+// 订单表
+model Order {
+  id            String   @id @default(uuid())
+  orderNo       String   @unique @map("order_no")
+  userId        String   @map("user_id")
+  user          User     @relation(fields: [userId], references: [id])
+  merchantId    String   @map("merchant_id")
+  merchant      Merchant @relation(fields: [merchantId], references: [id])
+  totalAmount   Float    @map("total_amount")
+  payAmount     Float?   @map("pay_amount")
+  status        OrderStatus @default(PENDING)
+  payMethod     PayMethod?  @map("pay_method")
+  payTime       DateTime?   @map("pay_time")
+  remark        String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  items         OrderItem[]
+
+  @@index([userId])
+  @@index([merchantId])
+  @@index([status])
+  @@map("orders")
+}
+
+enum OrderStatus {
+  PENDING     // 待支付
+  PAID        // 已支付
+  CONFIRMED   // 已确认
+  COMPLETED   // 已完成
+  CANCELLED   // 已取消
+  REFUNDED    // 已退款
+}
+
+enum PayMethod {
+  WECHAT
+  ALIPAY
+}
+
+// 订单项表
+model OrderItem {
+  id          String   @id @default(uuid())
+  orderId     String   @map("order_id")
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  serviceId   String   @map("service_id")
+  service     Service  @relation(fields: [serviceId], references: [id])
+  serviceName String   @map("service_name")
+  quantity    Int      @default(1)
+  price       Float
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+// 预约表
+model Booking {
+  id            String   @id @default(uuid())
+  bookingNo     String   @unique @map("booking_no")
+  userId        String   @map("user_id")
+  user          User     @relation(fields: [userId], references: [id])
+  merchantId    String   @map("merchant_id")
+  merchant      Merchant @relation(fields: [merchantId], references: [id])
+  bookingDate   DateTime @map("booking_date")
+  bookingTime   String   @map("booking_time")
+  personCount   Int      @default(1) @map("person_count")
+  contactName   String   @map("contact_name")
+  contactPhone  String   @map("contact_phone")
+  remark        String?
+  status        BookingStatus @default(PENDING)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@index([merchantId])
+  @@index([bookingDate])
+  @@map("bookings")
+}
+
+enum BookingStatus {
+  PENDING     // 待确认
+  CONFIRMED   // 已确认
+  COMPLETED   // 已完成
+  CANCELLED   // 已取消
+}
+
+// 评价表
+model Review {
+  id          String   @id @default(uuid())
+  userId      String   @map("user_id")
+  user        User     @relation(fields: [userId], references: [id])
+  merchantId  String   @map("merchant_id")
+  merchant    Merchant @relation(fields: [merchantId], references: [id])
+  rating      Float
+  content     String?
+  images      String[] @default([])
+  reply       String?
+  replyAt     DateTime? @map("reply_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([merchantId])
+  @@index([userId])
+  @@map("reviews")
+}
+
+// 验证码表
+model VerificationCode {
+  id          String   @id @default(uuid())
+  phone       String
+  code        String
+  type        CodeType @default(LOGIN)
+  expiredAt   DateTime @map("expired_at")
+  used        Boolean  @default(false)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([phone, type])
+  @@map("verification_codes")
+}
+
+enum CodeType {
+  LOGIN
+  REGISTER
+  RESET_PASSWORD
+}

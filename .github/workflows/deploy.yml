@@ -1,0 +1,161 @@
+name: Deploy to Production
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'backend/**'
+      - 'admin/**'
+      - 'docker-compose.yml'
+      - 'docker-compose.prod.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'backend/**'
+      - 'admin/**'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: test_db
+          POSTGRES_USER: test_user
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:7
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    steps:
+    - uses: actions/checkout@v3
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v3
+      with:
+        node-version: '18'
+        cache: 'npm'
+
+    - name: Install backend dependencies
+      working-directory: ./backend
+      run: |
+        npm ci
+        npx prisma generate
+
+    - name: Run backend tests
+      working-directory: ./backend
+      env:
+        DATABASE_URL: postgresql://test_user:test_password@localhost:5432/test_db
+        REDIS_URL: redis://localhost:6379
+        JWT_SECRET: test_jwt_secret
+      run: |
+        npm run test
+        npm run test:e2e
+
+    - name: Install admin dependencies
+      working-directory: ./admin
+      run: npm ci
+
+    - name: Build admin
+      working-directory: ./admin
+      run: npm run build
+
+    - name: Run admin tests
+      working-directory: ./admin
+      run: npm run test
+
+  build-and-deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+    - uses: actions/checkout@v3
+
+    - name: Login to Docker Hub
+      uses: docker/login-action@v2
+      with:
+        username: ${{ secrets.DOCKER_USERNAME }}
+        password: ${{ secrets.DOCKER_PASSWORD }}
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v2
+
+    - name: Build and push backend image
+      uses: docker/build-push-action@v4
+      with:
+        context: ./backend
+        file: ./backend/Dockerfile
+        push: true
+        tags: |
+          ${{ secrets.DOCKER_USERNAME }}/laichike-backend:latest
+          ${{ secrets.DOCKER_USERNAME }}/laichike-backend:${{ github.sha }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Build and push admin image
+      uses: docker/build-push-action@v4
+      with:
+        context: ./admin
+        file: ./admin/Dockerfile
+        push: true
+        tags: |
+          ${{ secrets.DOCKER_USERNAME }}/laichike-admin:latest
+          ${{ secrets.DOCKER_USERNAME }}/laichike-admin:${{ github.sha }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Deploy to server
+      uses: appleboy/ssh-action@v0.1.5
+      with:
+        host: ${{ secrets.HOST }}
+        username: ${{ secrets.USERNAME }}
+        key: ${{ secrets.SSH_KEY }}
+        script: |
+          cd /opt/laichike
+
+          # 拉取最新代码
+          git pull origin main
+
+          # 设置环境变量
+          cp .env.example .env
+          echo "POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }}" >> .env
+          echo "REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}" >> .env
+          echo "JWT_SECRET=${{ secrets.JWT_SECRET }}" >> .env
+          echo "WECHAT_APP_ID=${{ secrets.WECHAT_APP_ID }}" >> .env
+          echo "WECHAT_APP_SECRET=${{ secrets.WECHAT_APP_SECRET }}" >> .env
+          echo "WECHAT_MCH_ID=${{ secrets.WECHAT_MCH_ID }}" >> .env
+          echo "WECHAT_MCH_KEY=${{ secrets.WECHAT_MCH_KEY }}" >> .env
+          echo "ALIPAY_APP_ID=${{ secrets.ALIPAY_APP_ID }}" >> .env
+          echo "ALIPAY_PRIVATE_KEY=${{ secrets.ALIPAY_PRIVATE_KEY }}" >> .env
+          echo "ALIPAY_PUBLIC_KEY=${{ secrets.ALIPAY_PUBLIC_KEY }}" >> .env
+          echo "SMS_ACCESS_KEY_ID=${{ secrets.SMS_ACCESS_KEY_ID }}" >> .env
+          echo "SMS_ACCESS_KEY_SECRET=${{ secrets.SMS_ACCESS_KEY_SECRET }}" >> .env
+          echo "OSS_ACCESS_KEY_ID=${{ secrets.OSS_ACCESS_KEY_ID }}" >> .env
+          echo "OSS_ACCESS_KEY_SECRET=${{ secrets.OSS_ACCESS_KEY_SECRET }}" >> .env
+
+          # 拉取并运行最新镜像
+          docker-compose -f docker-compose.prod.yml pull
+          docker-compose -f docker-compose.prod.yml up -d
+
+          # 清理旧镜像
+          docker image prune -f
+
+          # 数据库迁移
+          docker exec laichike-backend-prod npx prisma migrate deploy

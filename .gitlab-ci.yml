@@ -1,0 +1,152 @@
+# 定义变量
+variables:
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: "/certs"
+  IMAGE_TAG: $CI_COMMIT_SHORT_SHA
+
+# 定义阶段
+stages:
+  - test
+  - build
+  - deploy
+
+# 测试阶段
+test_backend:
+  stage: test
+  image: node:18-alpine
+  services:
+    - postgres:15-alpine
+    - redis:7-alpine
+  variables:
+    POSTGRES_DB: test_db
+    POSTGRES_USER: test_user
+    POSTGRES_PASSWORD: test_password
+    DATABASE_URL: postgresql://test_user:test_password@postgres:5432/test_db
+    REDIS_URL: redis://redis:6379
+    JWT_SECRET: test_jwt_secret_for_testing
+  before_script:
+    - cd backend
+    - npm ci
+    - npx prisma generate
+  script:
+    - npm run test
+    - npm run test:e2e
+  coverage: '/Lines\s*:\s*(\d+\.\d+)%/'
+  artifacts:
+    reports:
+      junit: backend/junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: backend/coverage/cobertura-coverage.xml
+
+test_admin:
+  stage: test
+  image: node:18-alpine
+  before_script:
+    - cd admin
+    - npm ci
+  script:
+    - npm run test
+    - npm run build
+  artifacts:
+    reports:
+      junit: admin/junit.xml
+
+# 构建阶段
+build_backend:
+  stage: build
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  before_script:
+    - echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY
+  script:
+    - cd backend
+    - docker build -t $CI_REGISTRY_IMAGE/backend:$IMAGE_TAG .
+    - docker build -t $CI_REGISTRY_IMAGE/backend:latest .
+    - docker push $CI_REGISTRY_IMAGE/backend:$IMAGE_TAG
+    - docker push $CI_REGISTRY_IMAGE/backend:latest
+  only:
+    - main
+    - develop
+
+build_admin:
+  stage: build
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  before_script:
+    - echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY
+  script:
+    - cd admin
+    - docker build -t $CI_REGISTRY_IMAGE/admin:$IMAGE_TAG .
+    - docker build -t $CI_REGISTRY_IMAGE/admin:latest .
+    - docker push $CI_REGISTRY_IMAGE/admin:$IMAGE_TAG
+    - docker push $CI_REGISTRY_IMAGE/admin:latest
+  only:
+    - main
+    - develop
+
+# 部署到测试环境
+deploy_staging:
+  stage: deploy
+  image: alpine:latest
+  before_script:
+    - apk add --no-cache openssh-client
+    - eval $(ssh-agent -s)
+    - echo "$STAGING_SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - echo "$STAGING_SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
+    - chmod 644 ~/.ssh/known_hosts
+  script:
+    - ssh $STAGING_USER@$STAGING_HOST "
+        cd /opt/laichike-staging &&
+        git pull origin develop &&
+        echo 'IMAGE_TAG=$CI_COMMIT_SHORT_SHA' > .env &&
+        cat .env.staging >> .env &&
+        docker-compose -f docker-compose.staging.yml pull &&
+        docker-compose -f docker-compose.staging.yml up -d &&
+        docker exec laichike-backend-staging npx prisma migrate deploy
+      "
+  environment:
+    name: staging
+    url: https://staging.laichike.com
+  only:
+    - develop
+
+# 部署到生产环境
+deploy_production:
+  stage: deploy
+  image: alpine:latest
+  before_script:
+    - apk add --no-cache openssh-client
+    - eval $(ssh-agent -s)
+    - echo "$PRODUCTION_SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - echo "$PRODUCTION_SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
+    - chmod 644 ~/.ssh/known_hosts
+  script:
+    - ssh $PRODUCTION_USER@$PRODUCTION_HOST "
+        cd /opt/laichike &&
+        git pull origin main &&
+        echo 'IMAGE_TAG=$CI_COMMIT_SHORT_SHA' > .env &&
+        cat .env.production >> .env &&
+        docker-compose -f docker-compose.prod.yml pull &&
+        docker-compose -f docker-compose.prod.yml up -d &&
+        docker exec laichike-backend-prod npx prisma migrate deploy
+      "
+  environment:
+    name: production
+    url: https://laichike.com
+  when: manual
+  only:
+    - main
+
+# 缓存配置
+cache:
+  paths:
+    - backend/node_modules/
+    - admin/node_modules/
+  key: "$CI_COMMIT_REF_SLUG"
